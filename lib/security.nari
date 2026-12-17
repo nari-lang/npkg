@@ -1,0 +1,98 @@
+import { URL } from "std/url";
+import Semver from "./semver.nari";
+
+func segment(value) {
+    if (value == "") { return false; }
+    for (i in range(value.length())) {
+        let c = value.char_code_at(i);
+        let alnum = (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+        if (!alnum && (i == 0 || i == value.length() - 1 || (c != 46 && c != 95 && c != 45))) { return false; }
+    }
+    return true;
+}
+
+export func package_name(name) {
+    if (!is_string(name) || name == "" || name.length() > 128) { panic("Invalid package name"); }
+    let raw = name.starts_with("@") ? name.substr(1) : name;
+    let parts = raw.split("/");
+    if (parts.length() > 2 || (name.starts_with("@") && parts.length() != 2)) { panic("Invalid package name: " + name); }
+    for (part in parts) { if (!segment(part)) { panic("Invalid package name: " + name); } }
+    return name;
+}
+
+export func version(value) {
+    if (Semver.parse_semver(value) == null) { panic("Invalid semantic version: " + value); }
+    return value;
+}
+
+export func http_url(value) {
+    if (!is_string(value) || value == "" || value.length() > 4096) { panic("Invalid registry URL"); }
+    for (i in range(value.length())) {
+        let c = value.char_code_at(i);
+        if (c <= 32 || c >= 127 || c == 92 || c == 34 || c == 39 || c == 96) { panic("Unsafe registry URL"); }
+    }
+    let result = URL.parse(value);
+    if (result.is_err()) { panic("Invalid registry URL"); }
+    let parsed = result.unwrap();
+    let protocol = parsed.protocol.to_lower();
+    let host = parsed.host.to_lower();
+    if ((protocol != "https" && protocol != "http") || host == "" || parsed.username != "" || parsed.password != "" || value.index_of("#") != -1) { panic("Registry URLs must use HTTP(S) without credentials or fragments"); }
+    if (host != "[::1]") {
+        for (i in range(host.length())) {
+            let c = host.char_code_at(i);
+            if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45)) { panic("Invalid registry hostname"); }
+        }
+    }
+    if (protocol == "http" && host != "localhost" && host != "127.0.0.1" && host != "[::1]") { panic("Remote registries must use HTTPS"); }
+    if (parsed.port != "") {
+        if (parsed.port.length() > 5) { panic("Invalid registry port"); }
+        for (i in range(parsed.port.length())) {
+            let c = parsed.port.char_code_at(i);
+            if (c < 48 || c > 57) { panic("Invalid registry port"); }
+        }
+        let port = parse_int(parsed.port);
+        if (port < 1 || port > 65535) { panic("Invalid registry port"); }
+        parsed.port = to_string(port);
+        if ((protocol == "https" && port == 443) || (protocol == "http" && port == 80)) { parsed.port = ""; }
+    }
+    parsed.protocol = protocol;
+    parsed.host = host;
+    return URL.create(parsed);
+}
+
+export func registry_base(value) {
+    let normalized = http_url(value.trim());
+    if (normalized.index_of("?") != -1) { panic("Registry base URLs cannot contain a query"); }
+    while (normalized.ends_with("/")) { normalized = normalized.substr(0, normalized.length() - 1); }
+    for (suffix in ["/registry/index.toml", "/index.toml", "/registry"]) {
+        if (normalized.ends_with(suffix)) { normalized = normalized.substr(0, normalized.length() - suffix.length()); break; }
+    }
+    return normalized;
+}
+
+export func integrity(value) {
+    if (!is_string(value) || !value.starts_with("sha256-") || value.length() != 71) { panic("Malformed SHA-256 integrity"); }
+    let digest = value.substr(7).to_lower();
+    for (i in range(digest.length())) {
+        let c = digest.char_code_at(i);
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { panic("Malformed SHA-256 integrity"); }
+    }
+    return digest;
+}
+
+// Bound registry responses and deadlines, and never redirect authenticated calls.
+export func fetch(url, options) {
+    if (options == null) {
+        options = {};
+    }
+    if (!options.has_key("max_bytes")) {
+        options.max_bytes = 16 * 1048576;
+    }
+    if (!options.has_key("timeout_ms")) {
+        options.timeout_ms = 60000;
+    }
+    if (!options.has_key("follow_redirects")) {
+        options.follow_redirects = false;
+    }
+    return http.fetch(http_url(url), options);
+}

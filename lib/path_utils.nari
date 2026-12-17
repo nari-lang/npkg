@@ -1,5 +1,6 @@
 export func is_absolute(path) {
-    return path.length() > 0 && path[0] == "/";
+    let normalized = platform.os == "windows" ? path.replace_all("\\", "/") : path;
+    return normalized.starts_with("/") || (normalized.length() >= 3 && normalized.char_at(1) == ":" && normalized.char_at(2) == "/");
 }
 
 export func normalize_path(path) {
@@ -7,6 +8,12 @@ export func normalize_path(path) {
         return ".";
     }
 
+    if (platform.os == "windows") { path = path.replace_all("\\", "/"); }
+    let volume = "";
+    if (path.length() >= 3 && path.char_at(1) == ":" && path.char_at(2) == "/") {
+        volume = path.substr(0, 2);
+        path = path.substr(2);
+    }
     let absolute = is_absolute(path);
     let parts = path.split("/");
     let stack = [];
@@ -31,9 +38,9 @@ export func normalize_path(path) {
     let joined = stack.join("/");
     if (absolute) {
         if (joined == "") {
-            return "/";
+            return volume + "/";
         }
-        return "/" @ joined;
+        return volume + "/" + joined;
     }
 
     if (joined == "") {
@@ -54,18 +61,18 @@ export func join_path(left, right) {
         return normalize_path(right);
     }
     if (left == "/") {
-        return normalize_path("/" @ right);
+        return normalize_path("/" + right);
     }
     if (left.ends_with("/")) {
-        return normalize_path(left @ right);
+        return normalize_path(left + right);
     }
-    return normalize_path(left @ "/" @ right);
+    return normalize_path(left + "/" + right);
 }
 
 export func dirname(path) {
     let normalized = normalize_path(path);
-    if (normalized == "/") {
-        return "/";
+    if (normalized == "/" || (normalized.length() == 3 && normalized.substr(1) == ":/")) {
+        return normalized;
     }
 
     let slash = normalized.last_index_of("/");
@@ -75,6 +82,7 @@ export func dirname(path) {
     if (slash == 0) {
         return "/";
     }
+    if (slash == 2 && normalized.char_at(1) == ":") { return normalized.substr(0, 3); }
     return normalized.substr(0, slash);
 }
 
@@ -97,7 +105,7 @@ export func relative_from(root, full_path) {
     if (nfull == nroot) {
         return ".";
     }
-    let prefix = nroot.ends_with("/") ? nroot : nroot @ "/";
+    let prefix = nroot.ends_with("/") ? nroot : nroot + "/";
     if (nfull.starts_with(prefix)) {
         return nfull.substr(prefix.length(), nfull.length());
     }
@@ -176,7 +184,7 @@ func segment_matches(segment, pattern) {
 }
 
 export func looks_like_path(s) {
-    return s == "." || s == ".." || s.starts_with("/") || s.starts_with("./") || s.starts_with("../") || s.starts_with("~");
+    return s == "." || s == ".." || is_absolute(s) || s.starts_with("./") || s.starts_with("../") || s.starts_with("~");
 }
 
 // Expand one workspace member glob (e.g. "packages/*") relative to `root_dir`

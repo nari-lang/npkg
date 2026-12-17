@@ -34,15 +34,16 @@ export func command_install(args) {
         let manifest = Manifest.load_manifest(project_dir);
         let registries = manifest["registries"];
         if (registries == null) { registries = []; }
+        let manifest_path = Path.join_path(project_dir, "nari.toml");
+        let manifest_text = fs.read_file(manifest_path).await.unwrap();
         for (spec in pkg_specs) {
             let parsed_spec = PackageSpec.parse_package_spec(spec);
             let pkg_name = parsed_spec["name"];
             let resolved_version = Store.query_latest_version(pkg_name, parsed_spec["requirement"], registries);
-            manifest["dependencies"][pkg_name] = { version: resolved_version };
+            manifest_text = Manifest.with_dependency(manifest_text, pkg_name, resolved_version);
             print("Adding " + pkg_name + "@" + resolved_version + " to manifest");
         }
-        let manifest_path = Path.join_path(project_dir, "nari.toml");
-        FileUtils.write_text(manifest_path, Manifest.render_manifest(manifest));
+        FileUtils.write_text(manifest_path, manifest_text);
     }
 
     // workspace-aware lockfile placement:
@@ -58,6 +59,7 @@ export func command_install(args) {
     }
     let lockfile_path = Path.join_path(lockfile_dir, "nari.lock.toml");
 
+    let preserved_lockfile = null;
     if (fs.file_exists(lockfile_path).await) {
         let existing_text_result = fs.read_file(lockfile_path).await;
         if (!existing_text_result.is_err()) {
@@ -75,7 +77,8 @@ export func command_install(args) {
                     print("All packages up to date.");
                     return;
                 }
-                print("Some packages missing from store, re-resolving...");
+                print("Restoring missing packages from the lockfile...");
+                preserved_lockfile = existing_lockfile;
             } else {
                 print("Lockfile out of date, re-resolving...");
             }
@@ -84,7 +87,7 @@ export func command_install(args) {
 
     // resolve from the workspace root if present so every member is included.
     let resolve_root = lockfile_dir;
-    let resolution = Store.resolve_project(resolve_root);
+    let resolution = preserved_lockfile == null ? Store.resolve_project(resolve_root) : Store.resolve_locked_project(resolve_root, preserved_lockfile);
     let lockfile_content = Lockfile.render_lockfile(
         resolution["root"],
         resolution["packages"],
@@ -93,11 +96,11 @@ export func command_install(args) {
     );
    FileUtils.write_text(lockfile_path, lockfile_content);
 
-    print("Wrote lockfile: " @ lockfile_path);
+    print("Wrote lockfile: " + lockfile_path);
     let names = resolution["packages"].keys();
     names.sort();
     for (name in names) {
         let pkg = resolution["packages"][name];
-        print("Installed " @ pkg["name"] @ "@" @ pkg["version"] @ " -> " @ pkg["storePath"]);
+        print("Installed " + pkg["name"] + "@" + pkg["version"] + " -> " + pkg["storePath"]);
     }
 }

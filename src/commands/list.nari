@@ -5,13 +5,13 @@ import Workspace from "../../lib/workspace.nari";
 
 func print_pkg_tree(pkg_name, packages, visited, prefix, is_last) {
     if (visited.has_key(pkg_name)) {
-        print(prefix @ (is_last ? "+-- " : "+-- ") @ pkg_name @ " (already shown)");
+        print(prefix + (is_last ? "+-- " : "+-- ") + pkg_name + " (already shown)");
         return;
     }
     visited[pkg_name] = true;
 
     if (!packages.has_key(pkg_name)) {
-        print(prefix @ (is_last ? "+-- " : "+-- ") @ pkg_name @ " (missing from lockfile)");
+        print(prefix + (is_last ? "+-- " : "+-- ") + pkg_name + " (missing from lockfile)");
         return;
     }
 
@@ -19,7 +19,7 @@ func print_pkg_tree(pkg_name, packages, visited, prefix, is_last) {
     let label = pkg_name + "@" + pkg["version"] + "  (" + pkg["source"] + ")";
     print(prefix + (is_last ? "+-- " : "+-- ") + label);
 
-    let child_prefix = prefix @ (is_last ? "    " : "|   ");
+    let child_prefix = prefix + (is_last ? "    " : "|   ");
     let dep_names = pkg["dependencies"].keys();
     dep_names.sort();
     let n = dep_names.length();
@@ -31,7 +31,7 @@ func print_pkg_tree(pkg_name, packages, visited, prefix, is_last) {
 }
 
 func print_manifest_tree(manifest, packages) {
-    let header = manifest["name"] + "@" @ manifest["version"];
+    let header = manifest["name"] + "@" + manifest["version"];
     print(header);
 
     let direct_names = manifest["dependencies"].keys();

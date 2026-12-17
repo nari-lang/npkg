@@ -21,10 +21,6 @@ export func command_clean(args) {
         referenced[store_path] = true;
     }
 
-    let removed = Store.clean_store(referenced);
-    if (removed == 0) {
-        print("Store is clean, nothing to remove.");
-    } else {
-        print("Removed " + removed + " unused package(s) from store.");
-    }
+    Store.clean_store(referenced);
+    print("Installed packages were preserved: the global store is shared by other projects.");
 }

@@ -37,7 +37,7 @@ func print_usage() {
     print("  npkg add     [project_dir] <name[@version|@latest]> add a dep and install");
     print("  npkg update  [project_dir]                upgrade packages within constraints");
     print("  npkg list    [project_dir]                show installed packages");
-    print("  npkg clean   [project_dir]                remove unused store entries");
+    print("  npkg clean   [project_dir]                preserve packages in the shared store");
     print("  npkg publish [project_dir]                publish package to registry");
     print("               --registry <url>             registry base URL (optional override)");
     print("               --token    <key>             API key (or set NPKG_TOKEN)");
@@ -124,7 +124,7 @@ func start() {
         return;
     }
 
-    print("Unknown command: " @ command);
+    print("Unknown command: " + command);
     print_usage();
     process.exit(1);
 }

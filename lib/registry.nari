@@ -1,14 +1,18 @@
+import Security from "./security.nari";
+
+let registry_cache = {};
+
 import Semver from "./semver.nari";
 import { npkg_credentials_path } from "./storage.nari";
 
 func read_registry_text(url) {
-    let response_result = http.fetch(url).await;
+    let response_result = Security.fetch(url).await;
     if (response_result.is_err()) {
-        panic("Registry request failed for " @ url @ ": " @ response_result.unwrap_err());
+        panic("Registry request failed for " + url + ": " + response_result.unwrap_err());
     }
     let response = response_result.unwrap();
     if (response.status_code < 200 || response.status_code >= 300) {
-        panic("Registry request failed for " @ url @ " with HTTP status " @ response.status_code);
+        panic("Registry request failed for " + url + " with HTTP status " + response.status_code);
     }
     return response.body;
 }
@@ -24,7 +28,7 @@ func is_backslash_char(text, index) {
 func unquote(text) {
     let trimmed = text.trim();
     if (trimmed.length() >= 2 && is_quote_char(trimmed, 0) && is_quote_char(trimmed, trimmed.length() - 1)) {
-        return trimmed.substr(1, trimmed.length() - 2);
+        return JSON.parse(trimmed).unwrap();
     }
     return trimmed;
 }
@@ -216,25 +220,14 @@ export func load_saved_registry() {
 }
 
 export func normalize_registry_api_url(registry_url) {
-    if (registry_url == null || registry_url == "") {
-        return null;
-    }
-    let url = registry_url.trim();
-    if (url.ends_with("/registry/index.toml")) {
-        url = url.substr(0, url.length() - 20);
-    } else if (url.ends_with("/index.toml")) {
-        url = url.substr(0, url.length() - 11);
-    } else if (url.ends_with("/registry")) {
-        url = url.substr(0, url.length() - 9);
-    }
-    if (url.ends_with("/")) {
-        url = url.substr(0, url.length() - 1);
-    }
-    return url;
+    if (registry_url == null || registry_url == "") { return null; }
+    return Security.registry_base(registry_url);
 }
 
 
 export func load_registry(registry_url) {
+    registry_url = Security.http_url(registry_url);
+    if (registry_cache.has_key(registry_url)) { return registry_cache[registry_url]; }
     let content = read_registry_text(registry_url);
     let registry = {
         registryUrl: registry_url,
@@ -273,7 +266,7 @@ export func load_registry(registry_url) {
 
         let eq = find_unquoted_char(cleaned, "=");
         if (eq == -1) {
-            panic("Invalid registry line: " @ cleaned);
+            panic("Invalid registry line: " + cleaned);
         }
 
         let key = unquote(cleaned.substr(0, eq).trim());
@@ -287,23 +280,27 @@ export func load_registry(registry_url) {
     }
 
     if (!registry.has_key("registryVersion")) {
-        panic("Registry " @ registry_url @ " is missing registryVersion");
+        panic("Registry " + registry_url + " is missing registryVersion");
     }
     if (registry.registryVersion != 1) {
-        panic("Unsupported registryVersion " @ registry.registryVersion @ " in " @ registry_url);
+        panic("Unsupported registryVersion " + registry.registryVersion + " in " + registry_url);
     }
 
+    registry_cache[registry_url] = registry;
     return registry;
 }
 
 func validate_entry(entry, package_name, version, registry_url) {
     if (!entry.has_key("url") || entry["url"] == "") {
-        panic("Registry entry for " @ package_name @ "@" @ version @ " in " @ registry_url @ " is missing url");
+        panic("Registry entry for " + package_name + "@" + version + " in " + registry_url + " is missing url");
     }
     if (!entry.has_key("integrity") || entry["integrity"] == "") {
-        panic("Registry entry for " @ package_name @ "@" @ version @ " in " @ registry_url @ " is missing integrity");
+        panic("Registry entry for " + package_name + "@" + version + " in " + registry_url + " is missing integrity");
     }
-    entry.archiveUrl = entry["url"];
+    Security.package_name(package_name);
+    Security.version(version);
+    Security.integrity(entry["integrity"]);
+    entry.archiveUrl = Security.http_url(entry["url"]);
 }
 
 export func find_package_version(registry_url, package_name, version) {
@@ -351,15 +348,14 @@ export func find_satisfying_version(registry_url, package_name, requirement) {
 
 export func resolve_registry_url(override_url, manifest) {
     let registry_url = override_url;
-    if (registry_url == null || registry_url == "") {
-        registry_url = load_saved_registry();
-    }
+    if (registry_url == null || registry_url == "") { registry_url = platform.getenv("NPKG_REGISTRY"); }
     if ((registry_url == null || registry_url == "") && manifest != null) {
         let regs = manifest.has_key("registries") ? manifest["registries"] : [];
         if (regs.length() > 0) {
             registry_url = regs[0];
         }
     }
+    if (registry_url == null || registry_url == "") { registry_url = load_saved_registry(); }
     if (registry_url == null || registry_url == "") {
         registry_url = "https://npkg.org/";
     }

@@ -57,11 +57,11 @@ func load_members(member_dirs) {
         Manifest.validate_manifest(manifest, false);
         if (!Manifest.has_package(manifest)) {
             // A workspace member must be a publishable package
-            panic("Workspace member at " @ dir @ " has no name/version; nested workspaces are not supported");
+            panic("Workspace member at " + dir + " has no name/version; nested workspaces are not supported");
         }
         let name = manifest["name"];
         if (by_name.has_key(name)) {
-            panic("Duplicate workspace member name '" @ name @ "' at " @ dir @ " and " @ by_name[name]["rootDir"]);
+            panic("Duplicate workspace member name '" + name + "' at " + dir + " and " + by_name[name]["rootDir"]);
         }
         by_name[name] = manifest;
         loaded.push(manifest);
@@ -86,7 +86,7 @@ export func discover_from(start_dir) {
     if (Manifest.has_package(root_manifest)) {
         let root_name = root_manifest["name"];
         if (by_name.has_key(root_name)) {
-            panic("Workspace root package '" @ root_name @ "' collides with member at " @ by_name[root_name]["rootDir"]);
+            panic("Workspace root package '" + root_name + "' collides with member at " + by_name[root_name]["rootDir"]);
         }
         manifests = [root_manifest].concat(manifests);
         by_name[root_name] = root_manifest;

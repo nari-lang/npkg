@@ -1,11 +1,16 @@
+import FileUtils from "./file_utils.nari";
+import Security from "./security.nari";
+import Storage from "./storage.nari";
+import { uuid } from "std/uuid";
 import Path from "./path_utils.nari";
-import Fnv from "./hash_utils.nari";
 import { Hash } from "std/hash";
 import { Archive } from "std/archive";
 import Manifest from "./manifest.nari";
 import Registry from "./registry.nari";
 import Semver from "./semver.nari";
 import Workspace from "./workspace.nari";
+
+let locked_resolution = null;
 
 func read_text(path) {
     return fs.read_file(path).await.unwrap();
@@ -24,43 +29,22 @@ func list_dir(path) {
 }
 
 func fetch_binary(url) {
-    let response_result = http.fetch(url).await;
+    let response_result = Security.fetch(url, {max_bytes: 64 * 1048576, follow_redirects: true}).await;
     if (response_result.is_err()) {
-        panic("Failed to download " @ url @ ": " @ response_result.unwrap_err());
+        panic("Failed to download " + url + ": " + response_result.unwrap_err());
     }
     let response = response_result.unwrap();
     if (response.status_code < 200 || response.status_code >= 300) {
-        panic("Failed to download " @ url @ ": HTTP " @ response.status_code);
+        panic("Failed to download " + url + ": HTTP " + response.status_code);
     }
     return response.body;
 }
 
-func shell_escape(text) {
-    let escaped = text.replace_all("\\", "\\\\");
-    return "\"" @ escaped.replace_all("\"", "\\\"") @ "\"";
-}
-
-func run_shell(command, failure_message) {
-    let code = process.exec(command);
-    if (code != 0) {
-        panic(failure_message @ " (exit code " @ code @ ")");
-    }
-}
-
-func rm_rf(path) {
-    if (path == null || path == "" || path == "." || path == "/") {
-        panic("Refusing to delete unsafe path " @ path);
-    }
-    process.exec("rm -rf " @ shell_escape(path));
-}
+func rm_rf(path) { FileUtils.remove_tree(path); }
 
 func cache_root() {
-    let home = platform.getenv("HOME");
-    if (home == null || home == "") {
-        panic("HOME environment variable is not set");
-    }
-    let root = Path.join_path(home, ".nari/cache/npkg");
-    fs.mkdir_all(root);
+    let root = Path.join_path(Storage.nari_home_dir(), "cache/npkg");
+    if (!fs.mkdir_all(root)) { panic("Could not create package directory: " + root); }
     return root;
 }
 
@@ -79,15 +63,7 @@ func verify_archive_integrity(archive_path, integrity, package_name, version) {
 }
 
 func expected_integrity_hash(integrity, package_name, version) {
-    if (!integrity.starts_with("sha256-")) {
-        panic("Unsupported integrity format for " + package_name + "@" + version + ": expected sha256-...");
-    }
-
-    let expected_hash = integrity.substr(7, integrity.length()).to_lower();
-    if (expected_hash.length() != 64) {
-        panic("Malformed sha256 integrity for " + package_name + "@" + version + ": expected 64 hex chars, got " + expected_hash.length());
-    }
-    return expected_hash;
+    return Security.integrity(integrity);
 }
 
 func cache_busted_url(url, integrity) {
@@ -97,7 +73,7 @@ func cache_busted_url(url, integrity) {
 
 func extract_archive(archive_path, extract_dir, package_name, version) {
     fs.mkdir_all(extract_dir);
-    Archive.extract(archive_path, extract_dir, null).unwrap();
+    Archive.extract(archive_path, extract_dir, {max_files: 10000, max_bytes: 268435456}).unwrap();
 }
 
 func archive_root_dir(extract_dir) {
@@ -114,11 +90,11 @@ func archive_root_dir(extract_dir) {
         }
     }
 
-    panic("Extracted archive does not contain a package root with nari.toml at " @ extract_dir);
+    panic("Extracted archive does not contain a package root with nari.toml at " + extract_dir);
 }
 
 func should_skip_name(name) {
-    return name == ".git" || name == "nari.lock.toml";
+    return name == ".git" || name == "nari.lock.toml" || name == ".npkg-installed.json";
 }
 
 func collect_files(root_dir, current_dir, files) {
@@ -131,6 +107,7 @@ func collect_files(root_dir, current_dir, files) {
         }
 
         let full_path = Path.join_path(current_dir, name);
+        if (fs.is_symlink(full_path)) { panic("Package contains a symlink: " + full_path); }
         if (fs.is_directory(full_path)) {
             collect_files(root_dir, full_path, files);
         } else {
@@ -144,17 +121,12 @@ func package_hash(root_dir) {
     collect_files(root_dir, root_dir, files);
     files.sort();
 
-    let accumulator = "";
+    let records = [];
     for (file_path in files) {
-        accumulator = accumulator @ Path.relative_from(root_dir, file_path) @ "\n";
-        let content = read_text(file_path);
-        if (content != null) {
-            accumulator = accumulator @ content;
-        }
-        accumulator = accumulator @ "\n";
+        let relative = Path.relative_from(root_dir, file_path);
+        records.push(relative.length() + ":" + relative + ":" + Hash.sha256_file(file_path));
     }
-
-    return Fnv.short_hash(accumulator);
+    return Hash.sha256(records.join("\n"));
 }
 
 func copy_tree(source_dir, destination_dir) {
@@ -171,12 +143,13 @@ func copy_tree(source_dir, destination_dir) {
         let source_path = Path.join_path(source_dir, name);
         let destination_path = Path.join_path(destination_dir, name);
 
+        if (fs.is_symlink(source_path)) { panic("Package contains a symlink: " + source_path); }
         if (fs.is_directory(source_path)) {
             copy_tree(source_path, destination_path);
         } else {
             let content = read_text(source_path);
             if (content == null) {
-                panic("Failed to copy file: " @ source_path);
+                panic("Failed to copy file: " + source_path);
             }
             write_text(destination_path, content);
         }
@@ -184,73 +157,71 @@ func copy_tree(source_dir, destination_dir) {
 }
 
 export func store_root() {
-    let home = platform.getenv("HOME");
-    if (home == null || home == "") {
-        panic("HOME environment variable is not set");
-    }
-    let root = Path.join_path(home, ".nari/store/pkg");
-    fs.mkdir_all(root);
+    let root = Path.join_path(Storage.nari_home_dir(), "store/pkg");
+    if (!fs.mkdir_all(root)) { panic("Could not create package directory: " + root); }
     return root;
 }
 
-func store_suffix_from_integrity(integrity) {
-    let dash = integrity.index_of("-");
-    let raw = integrity;
-    if (dash != -1 && dash + 1 < integrity.length()) {
-        raw = integrity.substr(dash + 1, integrity.length());
+func installed_marker(path) { return Path.join_path(path, ".npkg-installed.json"); }
+
+func cache_complete(path, name, version, integrity) {
+    let marker = installed_marker(path);
+    if (!fs.exists(marker).await) { return false; }
+    let data = JSON.parse(fs.read_file(marker).await.unwrap());
+    if (data.is_err()) { return false; }
+    let value = data.unwrap();
+    return value.name == name && value.version == version && value.integrity == integrity && fs.exists(Path.join_path(path, "nari.toml")).await;
+}
+
+func finish_package(source, destination, name, version, integrity) {
+    let staging = destination + ".tmp-" + uuid.v4();
+    copy_tree(source, staging);
+    let manifest = Manifest.load_manifest(staging);
+    if (manifest.name != name || manifest.version != version) {
+        rm_rf(staging);
+        panic("Package manifest does not match resolved name and version");
     }
-    if (raw.length() > 8) {
-        return raw.substr(0, 8);
+    write_text(installed_marker(staging), JSON.stringify({name: name, version: version, integrity: integrity}).unwrap());
+    if (fs.exists(destination).await && !cache_complete(destination, name, version, integrity)) {
+        rm_rf(staging);
+        panic("Incomplete or corrupt cached package; remove it and retry: " + destination);
     }
-    return raw;
+    let moved = fs.rename(staging, destination);
+    if (moved.is_err()) {
+        rm_rf(staging);
+        if (!cache_complete(destination, name, version, integrity)) { panic("Could not install package: " + moved.unwrap_err()); }
+    }
 }
 
 func materialize_package(manifest) {
-    let integrity = package_hash(manifest["rootDir"]);
-    let directory_name = Path.sanitize_package_name(manifest["name"]) + "@" + manifest["version"] + "-" + integrity;
-    let store_path = Path.join_path(store_root(), directory_name);
-
-    if (!fs.is_directory(store_path)) {
-        copy_tree(manifest["rootDir"], store_path);
+    Security.package_name(manifest.name);
+    Security.version(manifest.version);
+    let digest = package_hash(manifest.rootDir);
+    let destination = Path.join_path(store_root(), Path.sanitize_package_name(manifest.name) + "@" + manifest.version + "-" + digest);
+    if (!cache_complete(destination, manifest.name, manifest.version, "sha256-" + digest)) {
+        finish_package(manifest.rootDir, destination, manifest.name, manifest.version, "sha256-" + digest);
     }
-
-    return {
-        packageIntegrity: integrity,
-        storePath: store_path,
-    };
+    return {packageIntegrity: digest, storePath: destination};
 }
 
 func materialize_registry_package(package_name, version, integrity, archive_url) {
-    let integrity_suffix = store_suffix_from_integrity(integrity);
-    let directory_name = Path.sanitize_package_name(package_name) + "@" + version + "-" + integrity_suffix;
-    let store_path = Path.join_path(store_root(), directory_name);
-
-    if (!fs.is_directory(store_path)) {
-        let cache_key = Fnv.short_hash(package_name + "@" + version + "\n" + archive_url);
-        let working_dir = Path.join_path(cache_root(), directory_name + "-" + cache_key);
+    Security.package_name(package_name);
+    Security.version(version);
+    let digest = Security.integrity(integrity);
+    let directory_name = Path.sanitize_package_name(package_name) + "@" + version + "-" + digest;
+    let destination = Path.join_path(store_root(), directory_name);
+    if (!cache_complete(destination, package_name, version, integrity)) {
+        let working_dir = Path.join_path(cache_root(), directory_name + "-" + uuid.v4());
         let archive_path = Path.join_path(working_dir, "package.tar.gz");
         let extract_dir = Path.join_path(working_dir, "extract");
-
-        rm_rf(working_dir);
         fs.mkdir_all(working_dir);
-
         write_download(archive_path, fetch_binary(archive_url));
-        let expected_hash = expected_integrity_hash(integrity, package_name, version);
-        if (Hash.sha256_file(archive_path) != expected_hash) {
-            write_download(archive_path, fetch_binary(cache_busted_url(archive_url, expected_hash)));
-        }
         verify_archive_integrity(archive_path, integrity, package_name, version);
         extract_archive(archive_path, extract_dir, package_name, version);
-
-        let package_root = archive_root_dir(extract_dir);
-        copy_tree(package_root, store_path);
+        finish_package(archive_root_dir(extract_dir), destination, package_name, version, integrity);
         rm_rf(working_dir);
     }
-
-    return {
-        packageIntegrity: integrity,
-        storePath: store_path,
-    };
+    return {packageIntegrity: integrity, storePath: destination};
 }
 
 func normalize_registry_list(registries) {
@@ -258,28 +229,7 @@ func normalize_registry_list(registries) {
         return registries;
     }
 
-    let registry_url = platform.getenv("NPKG_REGISTRY");
-    if (registry_url == null || registry_url == "") {
-        let home = platform.getenv("HOME");
-        if (home != null) {
-            let creds_path = Path.join_path(home, ".nari/npkg/credentials");
-            if (fs.file_exists(creds_path).await) {
-                let text_result = fs.read_file(creds_path).await;
-                if (!text_result.is_err()) {
-                    let text = text_result.unwrap();
-                    let lines = text.split("\n");
-                    for (line in lines) {
-                        let trimmed = line.trim();
-                        if (trimmed.starts_with("NPKG_REGISTRY=")) {
-                            registry_url = trimmed.substr(14, trimmed.length());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let registry_url = Registry.load_saved_registry();
     if (registry_url == null || registry_url == "") {
         registry_url = "https://npkg.org/";
     }
@@ -313,12 +263,24 @@ func resolve_registry_manifest(manifest, dependency_name, version_requirement, r
     }
 
     let registry_urls = normalize_registry_list(registries);
+    let locked = null;
+    if (locked_resolution != null && locked_resolution.packages.has_key(dependency_name)) {
+        locked = locked_resolution.packages[dependency_name];
+        if (locked.source != "registry" || locked.registry == null || !Semver.satisfies(locked.version, version_requirement)) {
+            panic("Locked dependency no longer matches the manifest; run npkg update");
+        }
+        registry_urls = [locked.registry];
+    }
     if (registry_urls.length() == 0) {
         panic("Dependency '" + dependency_name + "' in " + manifest["manifestPath"] + " requires a registry version, but no registries are configured");
     }
 
     for (registry_url in registry_urls) {
-        let entry = Registry.find_satisfying_version(registry_url, dependency_name, version_requirement);
+        let requirement = locked == null ? version_requirement : locked.version;
+        let entry = locked == null ? Registry.find_satisfying_version(registry_url, dependency_name, requirement) : Registry.find_package_version(registry_url, dependency_name, locked.version);
+        if (locked != null && (entry == null || entry.version != locked.version || entry.integrity != locked.integrity)) {
+            panic("Registry no longer supplies the locked package and checksum: " + dependency_name + "@" + locked.version);
+        }
         if (entry != null) {
             let resolved_package_name = entry["packageName"];
             let resolved_version = entry["version"];
@@ -333,11 +295,16 @@ func resolve_registry_manifest(manifest, dependency_name, version_requirement, r
             );
             let dependency_manifest = Manifest.load_manifest(materialized["storePath"]);
             Manifest.validate_manifest(dependency_manifest, false);
+            for (dep in dependency_manifest.dependencies.keys()) {
+                if (dependency_manifest.dependencies[dep].has_key("path")) {
+                    panic("Published packages cannot access local path dependencies");
+                }
+            }
 
             if (dependency_manifest["name"] != dependency_name) {
                 panic("Expected package name " + dependency_name + " but registry package declared " + dependency_manifest["name"]);
             }
-            if (!Semver.satisfies(dependency_manifest["version"], version_requirement)) {
+            if (dependency_manifest["version"] != resolved_version || !Semver.satisfies(dependency_manifest["version"], version_requirement)) {
                 panic("Package " + dependency_name + " declared version " + dependency_manifest["version"] +
                       " which does not satisfy constraint " + version_requirement);
             }
@@ -382,13 +349,21 @@ export func query_latest_version(package_name, requirement, registry_urls) {
 }
 
 // check whether `packages` still satisfies every dependency listed in `manifest`
-func manifest_deps_satisfied(manifest, packages) {
+func manifest_deps_satisfied(manifest, packages, visiting) {
+    if (visiting == null) { visiting = {}; }
+    if (visiting.has_key(manifest.rootDir) && visiting[manifest.rootDir]) { return false; }
+    visiting[manifest.rootDir] = true;
     let dep_names = manifest["dependencies"].keys();
     for (dep_name in dep_names) {
         if (!packages.has_key(dep_name)) {
             return false;
         }
         let spec = manifest["dependencies"][dep_name];
+        if (spec.has_key("path")) {
+            let local = Manifest.load_manifest(Path.join_path(manifest.rootDir, spec.path));
+            let locked = packages[dep_name];
+            if (locked.source != "path" || local.name != dep_name || local.version != locked.version || "sha256-" + package_hash(local.rootDir) != locked.integrity || !manifest_deps_satisfied(local, packages, visiting)) { return false; }
+        }
         if (spec.has_key("version")) {
             let locked_version = packages[dep_name]["version"];
             if (!Semver.satisfies(locked_version, spec["version"])) {
@@ -396,6 +371,7 @@ func manifest_deps_satisfied(manifest, packages) {
             }
         }
     }
+    visiting[manifest.rootDir] = false;
     return true;
 }
 
@@ -413,7 +389,7 @@ export func is_lockfile_stale(root_manifest, lockfile) {
         let locked_members = lockfile["workspace"]["members"];
         let expected = [];
         for (m in workspace["members"]) {
-            expected.push(m["name"] @ "@" @ m["version"]);
+            expected.push(m["name"] + "@" + m["version"]);
         }
         expected.sort();
         if (locked_members == null || locked_members.length() != expected.length()) {
@@ -435,7 +411,7 @@ export func is_lockfile_stale(root_manifest, lockfile) {
         return false;
     }
 
-    let expected_root = root_manifest["name"] @ "@" @ root_manifest["version"];
+    let expected_root = root_manifest["name"] + "@" + root_manifest["version"];
     if (!lockfile.has_key("root") || lockfile["root"] != expected_root) {
         return true;
     }
@@ -446,7 +422,7 @@ export func all_packages_in_store(lockfile) {
     let packages = lockfile["packages"];
     let names = packages.keys();
     for (name in names) {
-        if (!fs.is_directory(packages[name]["storePath"])) {
+        if (!cache_complete(packages[name]["storePath"], name, packages[name]["version"], packages[name]["integrity"])) {
             return false;
         }
     }
@@ -454,15 +430,12 @@ export func all_packages_in_store(lockfile) {
 }
 
 export func clean_store(referenced_paths) {
-    let store_dir = store_root();
-    let entries = list_dir(store_dir);
+    // Installed packages are shared by projects whose lockfiles we may not know.
+    // Even staging directories may belong to concurrent installs; keep them too.
     let removed = 0;
-    for (entry in entries) {
-        let full_path = Path.join_path(store_dir, entry);
-        if (!referenced_paths.has_key(full_path)) {
-            print("  Removing " @ full_path);
-            rm_rf(full_path);
-            removed++;
+    for (entry in list_dir(store_root())) {
+        if (entry.index_of(".tmp-") != -1) {
+            print("  Kept staging directory (another install may be using it): " + entry);
         }
     }
     return removed;
@@ -639,4 +612,12 @@ export func resolve_project(project_root) {
         workspace: null,
         members: null,
     };
+}
+
+// Restore missing cache entries using the exact versions and checksums already locked.
+export func resolve_locked_project(project_root, lockfile) {
+    locked_resolution = lockfile;
+    let resolution = resolve_project(project_root);
+    locked_resolution = null;
+    return resolution;
 }

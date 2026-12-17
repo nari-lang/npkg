@@ -1,12 +1,11 @@
 import Path from "./path_utils.nari";
-import { load_saved_registry, normalize_registry_api_url } from "./registry.nari";
 
 func read_manifest_text(path) {
     return fs.read_file(path).await.unwrap();
 }
 
 func quote_string(value) {
-    return "\"" @ value.replace_all("\\", "\\\\").replace_all("\"", "\\\"") @ "\"";
+    return JSON.stringify(value).unwrap();
 }
 
 func is_quote_char(text, index) {
@@ -20,7 +19,7 @@ func is_backslash_char(text, index) {
 func unquote(text) {
     let trimmed = text.trim();
     if (trimmed.length() >= 2 && is_quote_char(trimmed, 0) && is_quote_char(trimmed, trimmed.length() - 1)) {
-        return trimmed.substr(1, trimmed.length() - 2);
+        return JSON.parse(trimmed).unwrap();
     }
     return trimmed;
 }
@@ -196,7 +195,7 @@ func parse_dependency_spec(raw) {
     for (part in parts) {
         let eq = find_unquoted_char(part, "=");
         if (eq == -1) {
-            panic("Invalid dependency spec: " @ part);
+            panic("Invalid dependency spec: " + part);
         }
         let key = unquote(part.substr(0, eq).trim());
         let value = part.substr(eq + 1, part.length() - eq - 1).trim();
@@ -214,7 +213,7 @@ export func load_manifest(project_root) {
     let file_path = Path.manifest_path(root_dir);
     let content = read_manifest_text(file_path);
     if (content == null) {
-        panic("Failed to read manifest at " @ file_path);
+        panic("Failed to read manifest at " + file_path);
     }
 
     let manifest = {
@@ -232,17 +231,18 @@ export func load_manifest(project_root) {
 
         if (cleaned.char_code_at(0) == 91 && cleaned.char_code_at(cleaned.length() - 1) == 93) {
             current_section = cleaned.substr(1, cleaned.length() - 2).trim();
-            // Lazy-init known sub-tables on first sight so callers can rely on
-            // the field existing even when empty.
             if (current_section == "workspace" && !manifest.has_key("workspace")) {
                 manifest["workspace"] = { members: [] };
             }
             continue;
         }
 
+        if (current_section != "" && current_section != "dependencies" && current_section != "workspace") {
+            continue;
+        }
         let eq = find_unquoted_char(cleaned, "=");
         if (eq == -1) {
-            panic("Invalid manifest line: " @ cleaned);
+            panic("Invalid manifest line: " + cleaned);
         }
 
         let key = unquote(cleaned.substr(0, eq).trim());
@@ -255,7 +255,7 @@ export func load_manifest(project_root) {
                 manifest["workspace"] = { members: [] };
             }
             manifest["workspace"][key] = parse_scalar(raw_value);
-        } else {
+        } else if (current_section == "") {
             manifest[key] = parse_scalar(raw_value);
         }
     }
@@ -293,7 +293,7 @@ export func validate_manifest(manifest, require_entry) {
         panic("Manifest is missing packageFormat");
     }
     if (manifest.packageFormat != 1) {
-        panic("Unsupported packageFormat: " @ manifest.packageFormat);
+        panic("Unsupported packageFormat: " + manifest.packageFormat);
     }
 
     let virtual_root = is_workspace_root(manifest) && !has_package(manifest);
@@ -307,7 +307,7 @@ export func validate_manifest(manifest, require_entry) {
         while (i < name.length()) {
             let code = name.char_code_at(i);
             if (code < 33 || code > 126) {
-                panic("Manifest name may only contain printable ASCII characters: " @ name);
+                panic("Manifest name may only contain printable ASCII characters: " + name);
             }
             i++;
         }
@@ -325,68 +325,44 @@ export func validate_manifest(manifest, require_entry) {
         let has_path = spec.has_key("path");
         let has_version = spec.has_key("version");
         if (has_path && has_version) {
-            panic("Dependency '" @ dependency_name @ "' cannot specify both path and version");
+            panic("Dependency '" + dependency_name + "' cannot specify both path and version");
         }
         if (!has_path && !has_version) {
-            panic("Dependency '" @ dependency_name @ "' must specify either path or version");
+            panic("Dependency '" + dependency_name + "' must specify either path or version");
         }
     }
 }
 
 export func manifest_identity(manifest) {
-    return manifest.name @ "@" @ manifest.version;
+    return manifest.name + "@" + manifest.version;
 }
 
-export func render_manifest(manifest) {
-    let lines = [];
-    lines.push("packageFormat = " @ manifest["packageFormat"]);
-    lines.push("name = " @ quote_string(manifest["name"]));
-    lines.push("version = " @ quote_string(manifest["version"]));
-    if (manifest.has_key("entry") && manifest["entry"] != null && manifest["entry"] != "") {
-        lines.push("entry = " @ quote_string(manifest["entry"]));
-    }
-    if (manifest.has_key("registries") && manifest["registries"] != null) {
-        let regs = manifest["registries"];
-        if (regs.length() > 0) {
-            let reg_items = [];
-            for (r in regs) {
-                reg_items.push(quote_string(r));
+// update one dependency
+export func with_dependency(content, package_name, version) {
+    let assignment = quote_string(package_name) + " = { version = " + quote_string(version) + " }";
+    let output = [];
+    let in_dependencies = false;
+    let found_section = false;
+    let written = false;
+    for (line in content.split("\n")) {
+        let cleaned = strip_comment(line).trim();
+        if (cleaned.starts_with("[") && cleaned.ends_with("]")) {
+            if (in_dependencies && !written) { output.push(assignment); written = true; }
+            in_dependencies = cleaned.substr(1, cleaned.length() - 2).trim() == "dependencies";
+            if (in_dependencies) { found_section = true; }
+        } else if (in_dependencies) {
+            let eq = find_unquoted_char(cleaned, "=");
+            if (eq != -1 && unquote(cleaned.substr(0, eq).trim()) == package_name) {
+                if (!written) { output.push(assignment); written = true; }
+                continue;
             }
-            lines.push("registries = [" @ reg_items.join(", ") @ "]");
         }
+        output.push(line);
     }
-    let dep_names = manifest["dependencies"].keys();
-    dep_names.sort();
-    if (dep_names.length() > 0) {
-        lines.push("");
-        lines.push("[dependencies]");
-        for (dep_name in dep_names) {
-            let spec = manifest["dependencies"][dep_name];
-            let spec_parts = [];
-            if (spec.has_key("version")) {
-                spec_parts.push("version = " @ spec["version"]);
-            } else if (spec.has_key("path")) {
-                spec_parts.push("path = " @ quote_string(spec["path"]));
-            }
-            lines.push(quote_string(dep_name) @ " = { " @ spec_parts.join(", ") @ " }");
-        }
+    if (!written) {
+        if (!found_section) { output.push("\n[dependencies]"); }
+        output.push(assignment);
+        output.push("");
     }
-    return lines.join("\n") @ "\n";
-}
-
-export func resolve_registry_url(override_url, manifest) {
-    let registry_url = override_url;
-    if (registry_url == null || registry_url == "") {
-        registry_url = load_saved_registry();
-    }
-    if ((registry_url == null || registry_url == "") && manifest != null) {
-        let regs = manifest.has_key("registries") ? manifest["registries"] : [];
-        if (regs.length() > 0) {
-            registry_url = regs[0];
-        }
-    }
-    if (registry_url == null || registry_url == "") {
-        registry_url = "https://npkg.org/";
-    }
-    return normalize_registry_api_url(registry_url);
+    return output.join("\n");
 }

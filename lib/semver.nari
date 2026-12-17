@@ -1,65 +1,92 @@
-func parse_int_at(text, start) {
-    let result = 0;
-    let i = start;
-    while (i < text.length()) {
-        let ch = text.char_code_at(i);
-        if (ch < 48 || ch > 57) {
-            break;
-        }
-        result = result * 10 + (ch - 48);
-        i++;
+func numeric(text) {
+    if (text == "") { return false; }
+    for (i in range(text.length())) {
+        let c = text.char_code_at(i);
+        if (c < 48 || c > 57) { return false; }
     }
-    return result;
+    return true;
 }
 
-export func parse_semver(version_str) {
-    let t = version_str.trim();
-    let dot1 = t.index_of(".");
-    if (dot1 == -1) {
-        return { major: parse_int_at(t, 0), minor: 0, patch: 0 };
+func identifiers(text, prerelease) {
+    if (text == "") { return null; }
+    let parts = text.split(".");
+    for (part in parts) {
+        if (part == "") { return null; }
+        for (i in range(part.length())) {
+            let c = part.char_code_at(i);
+            if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45)) { return null; }
+        }
+        if (prerelease && numeric(part) && part.length() > 1 && part.starts_with("0")) { return null; }
     }
-    let major = parse_int_at(t, 0);
-    let rest = t.substr(dot1 + 1, t.length());
-    let dot2 = rest.index_of(".");
-    if (dot2 == -1) {
-        return { major: major, minor: parse_int_at(rest, 0), patch: 0 };
+    return parts;
+}
+
+export func parse_semver(text) {
+    if (!is_string(text) || text == "" || text.length() > 64) { return null; }
+    let version = text;
+    let plus = version.index_of("+");
+    if (plus != -1) {
+        if (identifiers(version.substr(plus + 1), false) == null) { return null; }
+        version = version.substr(0, plus);
     }
-    let minor = parse_int_at(rest, 0);
-    let patch = parse_int_at(rest.substr(dot2 + 1, rest.length()), 0);
-    return { major: major, minor: minor, patch: patch };
+    let pre = [];
+    let dash = version.index_of("-");
+    if (dash != -1) {
+        pre = identifiers(version.substr(dash + 1), true);
+        if (pre == null) { return null; }
+        version = version.substr(0, dash);
+    }
+    let parts = version.split(".");
+    if (parts.length() != 3) { return null; }
+    for (part in parts) {
+        if (!numeric(part) || (part.length() > 1 && part.starts_with("0"))) { return null; }
+    }
+    return {major: parts[0], minor: parts[1], patch: parts[2], prerelease: pre};
+}
+
+func compare_number(a, b) {
+    if (a.length() != b.length()) { return a.length() < b.length() ? -1 : 1; }
+    return a == b ? 0 : (a < b ? -1 : 1);
 }
 
 export func compare(a_str, b_str) {
     let a = parse_semver(a_str);
     let b = parse_semver(b_str);
-    if (a.major != b.major) { return a.major - b.major; }
-    if (a.minor != b.minor) { return a.minor - b.minor; }
-    return a.patch - b.patch;
+    if (a == null || b == null) { panic("Invalid semantic version"); }
+    for (key in ["major", "minor", "patch"]) {
+        let order = compare_number(a[key], b[key]);
+        if (order != 0) { return order; }
+    }
+    let ap = a.prerelease;
+    let bp = b.prerelease;
+    if (ap.length() == 0 || bp.length() == 0) { return ap.length() == bp.length() ? 0 : (ap.length() == 0 ? 1 : -1); }
+    for (i in range(math.min(ap.length(), bp.length()))) {
+        if (ap[i] == bp[i]) { continue; }
+        let an = numeric(ap[i]);
+        let bn = numeric(bp[i]);
+        if (an && bn) { return compare_number(ap[i], bp[i]); }
+        if (an != bn) { return an ? -1 : 1; }
+        return ap[i] < bp[i] ? -1 : 1;
+    }
+    return ap.length() == bp.length() ? 0 : (ap.length() < bp.length() ? -1 : 1);
 }
 
-export func satisfies(version_str, requirement) {
-    let req = requirement.trim();
-
-    // "*" or empty = any version
-    if (req == "*" || req == "") {
-        return true;
-    }
-
-    if (req.starts_with("^")) {
-        let req_ver = parse_semver(req.substr(1, req.length()));
-        let ver = parse_semver(version_str);
-        if (ver.major != req_ver.major) { return false; }
-        if (ver.minor != req_ver.minor) { return ver.minor > req_ver.minor; }
-        return ver.patch >= req_ver.patch;
-    }
-
-    if (req.starts_with("~")) {
-        let req_ver = parse_semver(req.substr(1, req.length()));
-        let ver = parse_semver(version_str);
-        if (ver.major != req_ver.major) { return false; }
-        if (ver.minor != req_ver.minor) { return false; }
-        return ver.patch >= req_ver.patch;
-    }
-
-    return version_str == req;
+export func satisfies(version, requirement) {
+    let current = parse_semver(version);
+    if (current == null) { return false; }
+    let req = requirement == null ? "*" : requirement.trim();
+    if (req == "*" || req == "" || req == "latest") { return current.prerelease.length() == 0; }
+    let kind = req.starts_with("^") ? "^" : (req.starts_with("~") ? "~" : "exact");
+    let base_text = kind == "exact" ? req : req.substr(1);
+    let base = parse_semver(base_text);
+    if (base == null) { return false; }
+    let same_core = current.major == base.major && current.minor == base.minor && current.patch == base.patch;
+    if (current.prerelease.length() > 0 && (base.prerelease.length() == 0 || !same_core)) { return false; }
+    let order = compare(version, base_text);
+    if (kind == "exact") { return order == 0; }
+    if (order < 0 || current.major != base.major) { return false; }
+    if (kind == "~") { return current.minor == base.minor; }
+    if (base.major != "0") { return true; }
+    if (current.minor != base.minor) { return false; }
+    return base.minor != "0" || current.patch == base.patch;
 }

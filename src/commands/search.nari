@@ -1,3 +1,4 @@
+import Security from "../../lib/security.nari";
 import URLUtils from "../../lib/url_utils.nari";
 import Registry from "../../lib/registry.nari";
 
@@ -26,10 +27,10 @@ export func command_search(args) {
             if (query == "") {
                 query = arg;
             } else {
-                query = query @ " " @ arg;
+                query = query + " " + arg;
             }
         } else {
-            panic("Unknown argument: " @ arg);
+            panic("Unknown argument: " + arg);
         }
         i++;
     }
@@ -43,7 +44,7 @@ export func command_search(args) {
     let encoded_query = URLUtils.url_encode_component(query);
     let url = registry_url + "/api/packages?q=" + encoded_query + "&page=" + page + "&per_page=" + per_page;
 
-    let resp_result = http.fetch(url).await;
+    let resp_result = Security.fetch(url).await;
     if (resp_result.is_err()) {
         panic("Failed to connect to registry at " + registry_url + ": " + resp_result.unwrap_err());
     }

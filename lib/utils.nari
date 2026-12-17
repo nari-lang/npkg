@@ -40,8 +40,8 @@ export func rewrite_publish_dep_line(line, version_overrides) {
     if (inner.index_of("workspace") == -1) { return line; }
 
     // Re-emit a clean inline table or bare version
-    let key_out = "\"" @ key @ "\"";
-    return key_out @ " = \"" @ pinned @ "\"";
+    let key_out = "\"" + key + "\"";
+    return key_out + " = \"" + pinned + "\"";
 }
 
 // Rewrite a manifest's text so any workspace = true dependencies become resolved version-pinned entries suitable for upload.
@@ -79,7 +79,7 @@ export func topo_sort_workspace_members(members) {
     let order = [];
 
     let visit = null;
-    visit = export func(name) {
+    visit = func(name) {
         if (visited.has_key(name)) { return; }
         if (visiting.has_key(name)) {
             panic("Workspace dependency cycle detected at member " + name);

@@ -1,61 +1,83 @@
-# npkg - Nari package manager
+# npkg
 
-A package manager for Nari, written entirely in Nari.
+Nari's package manager, written in Nari.
 
-## Commands
+```sh
+npkg init your-project
+cd your-project
+npkg add vendor/package@^1.2.0
+npkg install
+```
 
 | Command | Description |
 |---------|-------------|
-| `npkg init [dir] [name]` | Create a new project with `nari.toml` and `src/main.nari` |
-| `npkg install [dir]` | Install all deps from `nari.toml` (lockfile-first) |
-| `npkg install <pkg[@req]> ...` | Resolve + add named packages from registry into `.` |
-| `npkg add [dir] <name@req>` | Add a dep to the manifest and install |
-| `npkg update [dir]` | Re-resolve all registry deps within their constraints, refresh lockfile |
-| `npkg list [dir]` | Print the installed dep tree |
-| `npkg clean [dir]` | Remove store entries not referenced by the lockfile |
+| `npkg init [dir] [name]` | Create `nari.toml` and `src/main.nari` |
+| `npkg install [dir]` | Install dependencies using the lockfile |
+| `npkg install <pkg[@req]> ...` | Add and install packages in the current project |
+| `npkg add [dir] <name[@req]>` | Add a dependency and install it |
+| `npkg update [dir]` | Resolve the complete graph again within manifest constraints |
+| `npkg list [dir]` | Show installed dependencies |
+| `npkg clean [dir]` | Inspect the shared store; preserve installed packages |
+| `npkg login [--registry URL]` | Authorize in your browser and save an API key |
+| `npkg publish [dir]` | Publish a package |
+| `npkg search <query>` | Search the registry |
+| `npkg owner ls/add/rm <package> [user]` | Manage package owners |
+| `npkg unpublish <package> [--version VERSION]` | Remove a package or version |
 
-## Features
+Publish supports `--dry-run`, `--allow-dirty`, `--workspace`, `--registry URL`
+and `--token KEY`. Prefer `NPKG_TOKEN` over a command-line token to keep it out
+of process listings and shell history. A dry run leaves its archive on disk
+for inspection. Local path dependencies must be rewritten to registry versions
+before publishing. Workspace publishing does this for member dependencies.
 
-- **Local path deps**: `path = "../my-lib"` in `[dependencies]`
-- **Registry deps**: `version = "^1.2.0"` / `"~1.2.0"` / `"1.2.0"` / `"*"`
-- **Verified `.tar.gz` archives**: SHA-256 integrity check against the registry-recorded hash on every install
-- **Content-addressed store** at `~/.nari/store/pkg/<name>@<version>-<hash>/`
-- **Lockfile-first install**: no network hit if `nari.lock.toml` is fresh and all store entries exist
-- **Stale lockfile detection**: auto re-resolves when manifest changes
-- **Semver ranges**: `^` (compatible), `~` (patch), `*` / empty (latest), exact
-- **Transitive deps**: recursive resolution with cycle detection and flat-graph conflict check
+Names support `package`, `vendor/package` and `@scope/package`. Versions use
 
-## Registry format (`index.toml`)
+## Installation and integrity
+
+Packages are stored under `$NARI_HOME/store/pkg`, defaulting to
+`~/.nari/store/pkg`. `USERPROFILE` is used when `HOME` is absent on Windows.
+Registry archives are checked against their full SHA-256 checksum before
+extraction. Extraction is limited to 10,000 entries and 256 MiB. Symlinks are
+rejected when copying local packages and preparing publish archives.
+
+A complete cached install needs no network. A missing cache entry is restored
+using the exact locked registry version and checksum. A changed or missing
+locked checksum fails the install. `npkg update` deliberately resolves again
+and only replaces the old lockfile after success. Cache entries are staged and
+renamed into place after validation. Incomplete or corrupt cache entries are
+rejected rather than used. Store identities always use the complete SHA-256
+digest; legacy layouts are not supported.
+
+The store is shared across projects. `npkg clean` preserves installed entries
+and staging directories because another project or concurrent install may use
+them. Automatic garbage collection needs a project-reference index first.
+
+## Registry and credentials
+
+The default registry is `https://npkg.org`. Override it with `NPKG_REGISTRY`,
+a saved login, a manifest registry, or a command's `--registry` option.
+Manifest registries point directly at an index:
 
 ```toml
-registryVersion = 1
-
-[packages."vendor/name"."1.2.3"]
-url       = "https://example.com/archives/name-1.2.3.tar.gz"
-integrity = "sha256-<hex>"
+registries = ["https://example.com/registry/index.toml"]
 ```
 
-The `registries` field in `nari.toml` must point to the `index.toml` URL directly:
+Remote URLs require HTTPS. Plain HTTP is allowed only for local development.
+Registry responses and archive downloads have byte limits and a timeout.
+Authenticated API requests do not follow redirects.
 
-```toml
-registries = ["https://example.com/index.toml"]
-```
+Publish excludes `.env`, `.env.*`, common credential files, private key files,
+`.git`, lockfiles and install markers by default. Review the archive with
+`--dry-run`. Custom `.npkgignore` rules can deliberately override defaults if you need it.
 
-## Quick start (local fixture registry)
+## Development
+
+Run from source:
 
 ```sh
-# terminal 1: serve the fixture registry from the repo root
-cd npkg-frontend/npkg/fixtures/registry
-python -m http.server 8123
-
-# terminal 2: install into the fixture app from the repo root
-./build/release/interpreter npkg-frontend/npkg/main.nari install npkg-frontend/npkg/fixtures/registry_app
-./build/release/interpreter npkg-frontend/npkg/main.nari list npkg-frontend/npkg/fixtures/registry_app
-./build/release/interpreter npkg-frontend/npkg/main.nari update npkg-frontend/npkg/fixtures/registry_app
+nari src/main.nari
+./bundle.sh v0.1.0
 ```
 
-Or with the interpreter on your PATH as `nari`:
-
-```sh
-nari npkg-frontend/npkg/main.nari install npkg-frontend/npkg/fixtures/registry_app
-```
+Release archives contain `src` and `lib`; the wrapper finds Nari beside itself
+or on `PATH`.

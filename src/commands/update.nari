@@ -1,64 +1,30 @@
+import FileUtils from "../../lib/file_utils.nari";
 import Path from "../../lib/path_utils.nari";
-import Manifest from "../../lib/manifest.nari";
+import Lockfile from "../../lib/lockfile.nari";
 import LockfileReader from "../../lib/lockfile_reader.nari";
 import Store from "../../lib/store.nari";
-import { command_install } from "./install.nari";
+import Workspace from "../../lib/workspace.nari";
 
 export func command_update(args) {
     let project_dir = Path.normalize_path(args[1] ? args[1] : ".");
+    let workspace = Workspace.discover_from(project_dir);
+    if (workspace != null) { project_dir = workspace.rootDir; }
     let lockfile_path = Path.join_path(project_dir, "nari.lock.toml");
-
-    let manifest = Manifest.load_manifest(project_dir);
-    Manifest.validate_manifest(manifest, true);
-    let registries = manifest["registries"];
-    if (registries == null) { registries = []; }
-
-    // read currently locked versions (if any)
-    let locked_versions = {};
-    if (fs.file_exists(lockfile_path).await) {
-        let lockfile_result = fs.read_file(lockfile_path).await;
-        if (!lockfile_result.is_err()) {
-            let lockfile = LockfileReader.parse_lockfile(lockfile_result.unwrap());
-            let pkg_names = lockfile["packages"].keys();
-            for (pkg_name in pkg_names) {
-                locked_versions[pkg_name] = lockfile["packages"][pkg_name]["version"];
-            }
-        }
+    let locked = {};
+    if (fs.exists(lockfile_path).await) {
+        locked = LockfileReader.parse_lockfile(fs.read_file(lockfile_path).await.unwrap()).packages;
     }
-
-    // Check each registry dep for a newer satisfying version
-    let upgrades_found = false;
-    let dep_names = manifest["dependencies"].keys();
-    dep_names.sort();
-    for (dep_name in dep_names) {
-        let spec = manifest["dependencies"][dep_name];
-        if (!spec.has_key("version")) {
-            continue; // path dep, skip
-        }
-        let constraint = spec["version"];
-        let current = locked_versions.has_key(dep_name) ? locked_versions[dep_name] : null;
-        let latest = Store.query_latest_version(dep_name, constraint, registries);
-        if (current == null) {
-            print("  " + dep_name + ": (not installed) -> " + latest);
-            upgrades_found = true;
-        } else if (latest != current) {
-            print("  " + dep_name + ": " + current + " -> " + latest);
-            upgrades_found = true;
-        } else {
-            print("  " + dep_name + "@" + current + " (up to date)");
-        }
+    // Resolve the whole graph, including transitive and workspace dependencies.
+    // Keep the previous lockfile intact until every download and check succeeds.
+    let resolution = Store.resolve_project(project_dir);
+    let content = Lockfile.render_lockfile(resolution.root, resolution.packages, resolution.workspace, resolution.members);
+    FileUtils.write_text(lockfile_path, content);
+    let names = resolution.packages.keys();
+    names.sort();
+    for (name in names) {
+        let version = resolution.packages[name].version;
+        let previous = locked.has_key(name) ? locked[name].version : "not installed";
+        print("  " + name + ": " + previous + " -> " + version);
     }
-
-    if (!upgrades_found) {
-        print("All packages are up to date.");
-        return;
-    }
-
-    // Delete lockfile to force full re-resolution with latest versions
-    if (fs.file_exists(lockfile_path).await) {
-        fs.delete_file(lockfile_path).await.unwrap();
-    }
-
-    let install_args = ["install", project_dir];
-    command_install(install_args);
+    print("Updated lockfile: " + lockfile_path);
 }

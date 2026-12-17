@@ -1,3 +1,4 @@
+import Security from "../../lib/security.nari";
 import Storage from "../../lib/storage.nari";
 import URLUtils from "../../lib/url_utils.nari";
 import Registry from "../../lib/registry.nari";
@@ -29,11 +30,11 @@ export func command_unpublish(args) {
             assume_yes = true;
         } else if (!arg.starts_with("-")) {
             if (pkg_name != null) {
-                panic("Unexpected extra argument: " @ arg);
+                panic("Unexpected extra argument: " + arg);
             }
             pkg_name = arg;
         } else {
-            panic("Unknown flag: " @ arg);
+            panic("Unknown flag: " + arg);
         }
         i++;
     }
@@ -42,14 +43,13 @@ export func command_unpublish(args) {
         panic("Usage: npkg unpublish <name> [--version <v>] [--registry <url>] [--yes]");
     }
 
+    registry_url = Registry.resolve_registry_url(registry_url, null);
     if (token == null) {
-        token = Storage.load_credentials();
+        token = Storage.load_credentials(registry_url);
     }
     if (token == null || token == "") {
         panic("No API token provided. Run `npkg login`, pass --token <key>, or set NPKG_TOKEN.");
     }
-
-    registry_url = Registry.resolve_registry_url(registry_url, null);
 
     // Confirmation: by default prompt the user; --yes skips
     let target_desc;
@@ -82,7 +82,7 @@ export func command_unpublish(args) {
     }
     let url = registry_url + path;
 
-    let resp_result = http.fetch(url, {
+    let resp_result = Security.fetch(url, {
             method: "DELETE",
             headers: {
                 "Authorization": "Bearer " + token,

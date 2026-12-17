@@ -1,12 +1,10 @@
-func quote_string(value) {
-    return "\"" + value.replace_all("\"", "\\\"") + "\"";
-}
+func quote_string(value) { return JSON.stringify(value).unwrap(); }
 
 func format_integrity(pkg) {
     if (pkg["source"] == "registry") {
         return pkg["packageIntegrity"];
     }
-    return "fnv1a-" + pkg["packageIntegrity"];
+    return "sha256-" + pkg["packageIntegrity"];
 }
 
 // v1 lockfile: single root package + flat packages table.
@@ -53,10 +51,10 @@ func render_v2(workspace, resolved_packages, members) {
         let i = 0;
         while (i < member_pairs.length()) {
             if (i > 0) { joined = joined + ", "; }
-            joined = joined @ quote_string(member_pairs[i]);
+            joined = joined + quote_string(member_pairs[i]);
             i++;
         }
-        lines.push("members = [" @ joined @ "]");
+        lines.push("members = [" + joined + "]");
         lines.push("");
     }
 
@@ -83,7 +81,7 @@ func append_packages(lines, resolved_packages) {
         dep_names.sort();
         if (dep_names.length() > 0) {
             lines.push("");
-            lines.push("[packages." @ quote_string(package_name) @ ".dependencies]");
+            lines.push("[packages." + quote_string(package_name) + ".dependencies]");
             for (dep_name in dep_names) {
                 lines.push(quote_string(dep_name) + " = " + quote_string(pkg["dependencies"][dep_name]));
             }

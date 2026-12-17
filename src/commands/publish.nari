@@ -35,19 +35,13 @@ export func command_publish(args) {
         } else if (!arg.starts_with("-")) {
             project_dir = arg;
         } else {
-            panic("Unknown flag: " @ arg);
+            panic("Unknown flag: " + arg);
         }
         i++;
     }
 
     project_dir = Path.normalize_path(project_dir);
 
-    if (token == null) {
-        token = Storage.load_credentials();
-    }
-    if (!dry_run && (token == null || token == "")) {
-        panic("No API token provided. Use --token <key> or set the NPKG_TOKEN environment variable.");
-    }
 
     if (workspace_mode) {
         let workspace = Workspace.discover_from(project_dir);
@@ -73,6 +67,8 @@ export func command_publish(args) {
         }
         let resolved_registry = Registry.resolve_registry_url(registry_url, registry_anchor_manifest);
 
+        if (!dry_run && token == null) { token = Storage.load_credentials(resolved_registry); }
+        if (!dry_run && (token == null || token == "")) { panic("Run npkg login before publishing"); }
         print("Publishing workspace (" + order.length() + " members) to " + resolved_registry);
         let idx = 0;
         while (idx < order.length()) {
@@ -94,5 +90,7 @@ export func command_publish(args) {
     let manifest = Manifest.load_manifest(project_dir);
     Manifest.validate_manifest(manifest, false);
     let resolved_registry = Registry.resolve_registry_url(registry_url, manifest);
+    if (!dry_run && token == null) { token = Storage.load_credentials(resolved_registry); }
+    if (!dry_run && (token == null || token == "")) { panic("Run npkg login before publishing"); }
     Publish.publish_one_manifest(manifest, project_dir, resolved_registry, token, {}, dry_run, allow_dirty);
 }

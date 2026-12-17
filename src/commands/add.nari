@@ -27,7 +27,8 @@ export func command_add(args) {
     manifest["dependencies"][pkg_name] = { version: pkg_version };
 
     let manifest_path = Path.join_path(project_dir, "nari.toml");
-    FileUtils.write_text(manifest_path, Manifest.render_manifest(manifest));
+    let original = fs.read_file(manifest_path).await.unwrap();
+    FileUtils.write_text(manifest_path, Manifest.with_dependency(original, pkg_name, pkg_version));
     print(`Added {pkg_name}@{pkg_version} to {manifest_path}`);
 
     let install_args = ["install", project_dir];

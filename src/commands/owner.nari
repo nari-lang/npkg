@@ -1,3 +1,4 @@
+import Security from "../../lib/security.nari";
 import Storage from "../../lib/storage.nari";
 import URLUtils from "../../lib/url_utils.nari";
 import Registry from "../../lib/registry.nari";
@@ -47,23 +48,24 @@ func parse_owner_mutate_args(args, verb) {
             } else if (target_user == null) {
                 target_user = arg;
             } else {
-                panic("Unexpected extra argument: " @ arg);
+                panic("Unexpected extra argument: " + arg);
             }
         } else {
-            panic("Unknown flag: " @ arg);
+            panic("Unknown flag: " + arg);
         }
         i++;
     }
 
     if (pkg_name == null || target_user == null) {
-        panic("Usage: npkg owner " @ verb @ " <name> <user> [--registry <url>] [--token <key>]");
+        panic("Usage: npkg owner " + verb + " <name> <user> [--registry <url>] [--token <key>]");
     }
     if (!valid_owner_username(target_user)) {
-        panic("Invalid username '" @ target_user @ "' (allowed: A-Z a-z 0-9 . _ -, max 64).");
+        panic("Invalid username '" + target_user + "' (allowed: A-Z a-z 0-9 . _ -, max 64).");
     }
 
+    registry_url = Registry.resolve_registry_url(registry_url, null);
     if (token == null) {
-        token = Storage.load_credentials();
+        token = Storage.load_credentials(registry_url);
     }
     if (token == null || token == "") {
         panic("No API token provided. Run `npkg login`, pass --token <key>, or set NPKG_TOKEN.");
@@ -90,7 +92,7 @@ func owner_failure_message(resp, verb) {
     if (sc == 403) { return "forbidden (you do not own this package)"; }
     if (sc == 404) { return "not found"; }
     if (sc == 409) { return "conflict"; }
-    return "registry returned status " @ sc;
+    return "registry returned status " + sc;
 }
 
 func command_owner_add(args) {
@@ -98,7 +100,7 @@ func command_owner_add(args) {
     let url = parsed.registry + "/api/packages/" + URLUtils.url_encode_component(parsed.pkg) + "/owners";
     let body = "{\"username\":\"" + parsed.user + "\"}";
 
-    let resp_result = http.fetch(url, {
+    let resp_result = Security.fetch(url, {
             method: "POST",
             headers: {
                 "Authorization": "Bearer " + parsed.token,
@@ -131,7 +133,7 @@ func command_owner_rm(args) {
               + "/owners/"
               + URLUtils.url_encode_component(parsed.user);
 
-    let resp_result = http.fetch(url, {
+    let resp_result = Security.fetch(url, {
             method: "DELETE",
             headers: {
                 "Authorization": "Bearer " + parsed.token,
@@ -169,11 +171,11 @@ func command_owner_ls(args) {
             registry_url = args[i];
         } else if (!arg.starts_with("-")) {
             if (pkg_name != null) {
-                panic("Unexpected extra argument: " @ arg);
+                panic("Unexpected extra argument: " + arg);
             }
             pkg_name = arg;
         } else {
-            panic("Unknown flag: " @ arg);
+            panic("Unknown flag: " + arg);
         }
         i++;
     }
@@ -184,9 +186,9 @@ func command_owner_ls(args) {
 
     registry_url = Registry.resolve_registry_url(registry_url, null);
 
-    let url = registry_url @ "/api/packages/" @ URLUtils.url_encode_component(pkg_name) @ "/owners";
+    let url = registry_url + "/api/packages/" + URLUtils.url_encode_component(pkg_name) + "/owners";
 
-    let resp_result = http.fetch(url).await;
+    let resp_result = Security.fetch(url).await;
     if (resp_result.is_err()) {
         panic("Failed to reach registry at " + registry_url + ": " + resp_result.unwrap_err());
     }

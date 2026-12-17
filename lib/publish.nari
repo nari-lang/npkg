@@ -1,7 +1,10 @@
 import { Archive } from "std/archive";
 import { Hash } from "std/hash";
+import Security from "./security.nari";
+import Storage from "./storage.nari";
+import FileUtils from "./file_utils.nari";
+import { uuid } from "std/uuid";
 import Path from "./path_utils.nari";
-import ShellUtils from "./shell_utils.nari";
 import { url_encode_component } from "./url_utils.nari";
 import { rewrite_manifest_for_publish } from "./utils.nari";
 
@@ -11,88 +14,8 @@ export func _short_hash(h) {
     return h.substr(0, 16) + "...";
 }
 
-// Returns true if `c` is in [a-z0-9._-]
-func _is_segment_byte(c) {
-    if (c >= 97 && c <= 122) { return true; }  // a-z
-    if (c >= 48 && c <= 57)  { return true; }  // 0-9
-    if (c == 46 || c == 95 || c == 45) { return true; }  // . _ -
-    return false;
-}
-
-func _is_alnum(c) {
-    if (c >= 97 && c <= 122) { return true; }
-    if (c >= 48 && c <= 57)  { return true; }
-    return false;
-}
-
-// `^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$`
-func _valid_segment(s) {
-    let n = s.length();
-    if (n == 0) { return false; }
-    if (!_is_alnum(s.char_code_at(0))) { return false; }
-    if (n > 1 && !_is_alnum(s.char_code_at(n - 1))) { return false; }
-    let i = 1;
-    while (i < n - 1) {
-        if (!_is_segment_byte(s.char_code_at(i))) { return false; }
-        i++;
-    }
-    return true;
-}
-
-// length cap of 128
-export func validate_package_name(name) {
-    if (name == null || name == "" || name.length() > 128) {
-        panic("Invalid package name (must be 1-128 chars): '" @ name @ "'");
-    }
-    if (name.starts_with("@")) {
-        let slash = name.index_of("/");
-        if (slash <= 1 || slash == name.length() - 1) {
-            panic("Invalid scoped package name (expected '@scope/name'): '" @ name @ "'");
-        }
-        let scope = name.substr(1, slash - 1);
-        let segment = name.substr(slash + 1, name.length() - slash - 1);
-        if (!_valid_segment(scope) || !_valid_segment(segment)) {
-            panic("Scoped package name must match @<scope>/<name> with lowercase " @
-                "alphanumerics, '.', '_', '-' (boundaries alphanumeric): '" @ name @ "'");
-        }
-        return;
-    }
-    if (!_valid_segment(name)) {
-        panic("Package name must be lowercase alphanumerics, '.', '_', '-' " @ "(boundaries alphanumeric): '" @ name @ "'");
-    }
-}
-
-// Allowed bytes: 0-9 A-Z a-z . + _ -
-// No leading dot, no '/' or '\\', no '.' / '..', max 64 chars.
-func _is_version_byte(char) {
-    if (char >= 48 && char <= 57)  { return true; }  // 0-9
-    if (char >= 65 && char <= 90)  { return true; }  // A-Z
-    if (char >= 97 && char <= 122) { return true; }  // a-z
-    if (char == 46 || char == 43 || char == 95 || char == 45) { return true; }  // . + _ -
-    return false;
-}
-
-export func validate_version_string(v) {
-    if (v == null || v == "" || v.length() > 64) {
-        panic("Invalid version (must be 1-64 chars): '" @ v @ "'");
-    }
-    if (v == "." || v == "..") {
-        panic("Invalid version (reserved): '" @ v @ "'");
-    }
-    if (v.starts_with(".")) {
-        panic("Invalid version (leading dot not allowed): '" @ v @ "'");
-    }
-    if (v.index_of("/") != -1 || v.index_of("\\") != -1) {
-        panic("Invalid version (path separators not allowed): '" @ v @ "'");
-    }
-    let i = 0;
-    while (i < v.length()) {
-        if (!_is_version_byte(v.char_code_at(i))) {
-            panic("Invalid version (allowed chars: 0-9 A-Z a-z . + _ -): '" @ v @ "'");
-        }
-        i++;
-    }
-}
+export func validate_package_name(name) { Security.package_name(name); }
+export func validate_version_string(value) { Security.version(value); }
 
 // emit warnings for missing recommended fields
 export func warn_recommended_fields(manifest, project_dir, warn) {
@@ -118,20 +41,19 @@ export func warn_recommended_fields(manifest, project_dir, warn) {
 // Dirty-git detection
 // Run `git status --porcelain` for project_dir and return its raw stdout (or null if the command failed / not a git repo)
 func _git_porcelain(project_dir) {
-    let home = platform.getenv("HOME");
-    if (home == null || home == "") { home = "/tmp"; }
-    let cache_dir = Path.join_path(home, ".nari/cache/npkg-publish");
+    if (platform.os == "windows") { return null; }
+    let cache_dir = Path.join_path(Storage.nari_home_dir(), "cache/npkg-publish");
     fs.mkdir_all(cache_dir);
 
     let project_tag = Hash.sha256(project_dir).substr(0, 12);
-    let probe_path = Path.join_path(cache_dir, "git_status." @ project_tag @ ".out");
+    let probe_path = Path.join_path(cache_dir, "git_status." + project_tag + "." + uuid.v4() + ".out");
 
     // Single-quote-escape project_dir; project_dir comes from CLI.
-    let escaped = "'" @ project_dir.replace_all("'", "'\\''") @ "'";
-    let probe_escaped = "'" @ probe_path.replace_all("'", "'\\''") @ "'";
+    let escaped = "'" + project_dir.replace_all("'", "'\\''") + "'";
+    let probe_escaped = "'" + probe_path.replace_all("'", "'\\''") + "'";
     // 2>/dev/null suppresses both git's stderr and the > redirect's failure
     // noise if cache_dir somehow isn't writable.
-    let cmd = "git -C " @ escaped @ " status --porcelain > " @ probe_escaped @ " 2>/dev/null";
+    let cmd = "git -C " + escaped + " status --porcelain > " + probe_escaped + " 2>/dev/null";
     let code = process.exec(cmd);
     if (code != 0) {
         if (fs.file_exists(probe_path).await) { fs.delete_file(probe_path).await.unwrap(); }
@@ -181,12 +103,12 @@ export func summarize_dirty_files(project_dir, max) {
     let out = "";
     let i = 0;
     while (i < shown) {
-        out = out @ "    " @ files[i];
-        if (i < shown - 1) { out = out @ "\n"; }
+        out = out + "    " + files[i];
+        if (i < shown - 1) { out = out + "\n"; }
         i++;
     }
     if (files.length() > shown) {
-        out = out @ "\n    ... and " @ (files.length() - shown) @ " more";
+        out = out + "\n    ... and " + (files.length() - shown) + " more";
     }
     return out;
 }
@@ -204,7 +126,18 @@ let _DEFAULT_IGNORES = [
     "*.tmp",
     "node_modules/",
     "package.tar.gz",
-    "*.log"
+    "*.log",
+    ".env",
+    ".env.*",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".ssh/",
+    "id_rsa",
+    "id_ed25519",
+    "*.key",
+    "*.pem",
+    ".npkg-installed.json"
 ];
 
 // Parse a single ignore file. Returns an array of { pattern, negate, dir_only, anchored } records.
@@ -315,7 +248,7 @@ func _pattern_matches(rec, rel_path, is_dir) {
         if (rec["anchored"] || has_slash) {
             if (rec["anchored"] && _segment_glob(pat, rel_path)) { matched_dir = is_dir; }
             // For multi-segment dir_only patterns we also check ancestor prefix.
-            if (rel_path == pat || rel_path.starts_with(pat @ "/")) {
+            if (rel_path == pat || rel_path.starts_with(pat + "/")) {
                 matched_dir = true;
             }
         } else {
@@ -333,7 +266,7 @@ func _pattern_matches(rec, rel_path, is_dir) {
         // Anchored to root.
         // For multi-segment patterns we additionally treat matching a directory prefix as a match for everything in it.
         if (_segment_glob(pat, rel_path)) { return true; }
-        if (rel_path.starts_with(pat @ "/")) { return true; }
+        if (rel_path.starts_with(pat + "/")) { return true; }
         return false;
     }
 
@@ -359,23 +292,27 @@ export func is_ignored(rel_path, is_dir, patterns) {
 // walk `root` and return [{src, dest}, ...] suitable for Archive.create
 export func walk_files_for_archive(root, patterns) {
     let entries = [];
-    let stack = [{abs: root, rel: ""}];
+    if (fs.is_symlink(root)) { panic("Refusing to publish a symlinked project root"); }
+    let stack = [{abs: root, rel: "", depth: 0}];
     while (stack.length() > 0) {
-        let cur = stack.pop();
-        let names = fs.list_dir(cur["abs"]).await.unwrap();
+        let curr = stack.pop();
+        let names = fs.list_dir(curr["abs"]).await.unwrap();
         if (names == null) { continue; }
         names.sort();
         for (name in names) {
             if (name == "." || name == "..") { continue; }
-            let abs_child = Path.join_path(cur["abs"], name);
-            let rel_child = cur["rel"] == "" ? name : (cur["rel"] @ "/" @ name);
+            let abs_child = Path.join_path(curr["abs"], name);
+            let rel_child = curr["rel"] == "" ? name : (curr["rel"] + "/" + name);
+            if (fs.is_symlink(abs_child)) { panic("Refusing to publish symlink: " + rel_child); }
             let is_dir = fs.is_directory(abs_child);
 
             if (is_ignored(rel_child, is_dir, patterns)) { continue; }
 
             if (is_dir) {
-                stack.push({abs: abs_child, rel: rel_child});
+                if (curr.depth >= 64) { panic("Package directory nesting exceeds 64 levels"); }
+                stack.push({abs: abs_child, rel: rel_child, depth: curr.depth + 1});
             } else {
+                if (entries.length() >= 10000) { panic("Package contains more than 10000 files"); }
                 entries.push({src: abs_child, dest: rel_child});
             }
         }
@@ -389,8 +326,7 @@ export func archive_report(archive_path) {
     let size = 0;
     let listing = Archive.list(archive_path).unwrap();
     let count = listing.length();
-    // libarchive doesn't tell us compressed size; stat the file via fs.
-    // We rely on `archive_path` existing - caller just created it.
+    // libarchive doesn't tell us compressed size, stat the file via fs.
     let body = fs.read_file(archive_path).await.unwrap();
     if (body != null) { size = body.length(); }
 
@@ -405,28 +341,30 @@ export func archive_report(archive_path) {
 }
 
 func _format_bytes(n) {
-    if (n < 1024) { return n @ " B"; }
+    if (n < 1024) { return n + " B"; }
     if (n < 1048576) {
         let k = n / 1024.0;
-        return _round1(k) @ " KiB";
+        return _round1(k) + " KiB";
     }
     let m = n / 1048576.0;
-    return _round1(m) @ " MiB";
+    return _round1(m) + " MiB";
 }
 
 func _round1(f) {
     let scaled = math.floor(f * 10.0 + 0.5);
     let whole = math.floor(scaled / 10.0);
     let frac = scaled - whole * 10.0;
-    return whole @ "." @ frac;
+    return whole + "." + frac;
 }
 
 // Returns true if a 200 OK is observed for `/api/packages/{name}/versions/{ver}`.
 export func remote_version_exists(registry_url, pkg_name, version) {
     let encoded = pkg_name.replace_all("/", "%2F").replace_all("@", "%40");
-    let url = registry_url @ "/api/packages/" @ encoded @ "/versions/" @ version;
-    let resp_result = http.fetch(url).await;
-    if (resp_result.is_err()) { return false; }
+    let url = registry_url + "/api/packages/" + encoded + "/versions/" + version;
+    let resp_result = Security.fetch(url).await;
+    if (resp_result.is_err()) {
+        return false;
+    }
     let resp = resp_result.unwrap();
     return resp.status_code == 200;
 }
@@ -436,13 +374,17 @@ export func remote_version_exists(registry_url, pkg_name, version) {
 // Error: {"error": "..."}.
 export func parse_upload_response(body_text) {
     if (body_text == null || body_text == "") {
-        return {ok: false, error_message: "empty response from registry", integrity: null};
+        return {
+            ok: false,
+            error_message: "empty response from registry",
+            integrity: null
+        };
     }
     let parsed_result = JSON.parse(body_text);
     if (parsed_result.is_err()) {
         return {
             ok: false,
-            error_message: "non-JSON response from registry: " @ _truncate(body_text, 200),
+            error_message: `non-JSON response from registry: {_truncate(body_text, 200)}`,
             integrity: null
         };
     }
@@ -450,17 +392,25 @@ export func parse_upload_response(body_text) {
     if (parsed == null || typeof(parsed) != "object") {
         return {
             ok: false,
-            error_message: "unexpected response from registry: " @ _truncate(body_text, 200),
+            error_message: `unexpected response from registry: {_truncate(body_text, 200)}`,
             integrity: null
         };
     }
     if (parsed.has_key("error")) {
         let msg = parsed["error"];
         if (typeof(msg) != "string") { msg = body_text; }
-        return {ok: false, error_message: msg, integrity: null};
+        return {
+            ok: false,
+            error_message: msg,
+            integrity: null
+        };
     }
     if (parsed.has_key("version") && parsed.has_key("integrity")) {
-        return {ok: true, error_message: null, integrity: parsed["integrity"]};
+        return {
+            ok: true,
+            error_message: null,
+            integrity: parsed["integrity"]
+        };
     }
     return {
         ok: false,
@@ -471,7 +421,7 @@ export func parse_upload_response(body_text) {
 
 func _truncate(s, n) {
     if (s.length() <= n) { return s; }
-    return s.substr(0, n) @ "...";
+    return s.substr(0, n) + "...";
 }
 
 // Server cap is 64 MiB, keep a 1 MB boundary just in case
@@ -479,9 +429,7 @@ let _MAX_ARCHIVE_BYTES = 63 * 1048576;
 
 export func enforce_archive_size(bytes, pkg_name) {
     if (bytes > _MAX_ARCHIVE_BYTES) {
-        panic("Archive for " @ pkg_name @ " is " @ _format_bytes(bytes) @
-            " which exceeds the registry limit (" @ _format_bytes(_MAX_ARCHIVE_BYTES) @
-            "). Add large files to .npkgignore or split the package.");
+        panic(`Archive for {pkg_name} is {_format_bytes(bytes)} which exceeds the registry limit of {_format_bytes(_MAX_ARCHIVE_BYTES)}. Add large files to .npkgignore or split the package.`)
     }
 }
 
@@ -492,19 +440,18 @@ export func make_multipart(boundary, text_fields, file_field, file_name, file_by
     let i = 0;
     while (i < text_fields.length()) {
         let kv = text_fields[i];
-        body = body @ "--" @ boundary @ crlf;
-        body = body @ "Content-Disposition: form-data; name=\"" @ kv[0] @ "\"" @ crlf;
-        body = body @ crlf;
-        body = body @ kv[1] @ crlf;
+        body = body + `--{boundary}{crlf}`;
+        body = body + `Content-Disposition: form-data; name="{kv[0]}"{crlf}`;
+        body = body + crlf;
+        body = body + kv[1] + crlf;
         i++;
     }
-    body = body @ "--" @ boundary @ crlf;
-    body = body @ "Content-Disposition: form-data; name=\"" @ file_field @
-                  "\"; filename=\"" @ file_name @ "\"" @ crlf;
-    body = body @ "Content-Type: application/octet-stream" @ crlf;
-    body = body @ crlf;
-    body = body @ file_bytes @ crlf;
-    body = body @ "--" @ boundary @ "--" @ crlf;
+    body = body + `--{boundary}{crlf}`;
+    body = body + `Content-Disposition: form-data; name="{file_field}"; filename="{file_name}"{crlf}`;
+    body = body + "Content-Type: application/octet-stream" + crlf;
+    body = body + crlf;
+    body = body + file_bytes + crlf;
+    body = body + `--{boundary}--{crlf}`;
     return body;
 }
 
@@ -513,33 +460,37 @@ export func make_multipart(boundary, text_fields, file_field, file_name, file_by
 export func upload_archive(registry_url, encoded_pkg_name, version, token, archive_path) {
     let bytes = fs.read_file(archive_path).await.unwrap();
     if (bytes == null) {
-        panic("Failed to read archive at " @ archive_path);
+        panic("Failed to read archive at " + archive_path);
     }
 
-    let boundary = "----nari-npkg-" @ ("" @ time()).replace_all(".", "-") @ "-" @ bytes.length();
+    let digest = Hash.sha256_file(archive_path);
+    let boundary = `----nari-npkg-{digest.substr(0, 48)}`;
 
     // declare the archive checksum so the server can verify the upload arrived intact.
-    let declared_integrity = "sha256-" @ Hash.sha256_file(archive_path);
+    let declared_integrity = "sha256-" + digest;
     let body = make_multipart(
         boundary,
-        [["version", version], ["integrity", declared_integrity]],
+        [
+            ["version", version],
+            ["integrity", declared_integrity]
+        ],
         "archive",
         "package.tar.gz",
         bytes
     );
 
-    let url = registry_url @ "/api/packages/" @ encoded_pkg_name @ "/versions";
-    let resp_result = http.fetch(url, {
+    let url = registry_url + "/api/packages/" + encoded_pkg_name + "/versions";
+    let resp_result = Security.fetch(url, {
             method: "POST",
             headers: {
-                "Authorization": "Bearer " @ token,
-                "Content-Type": "multipart/form-data; boundary=" @ boundary,
+                "Authorization": `Bearer {token}`,
+                "Content-Type": `multipart/form-data; boundary={boundary}`,
                 "Accept": "application/json"
             },
             body: body
         }).await;
     if (resp_result.is_err()) {
-        return Err("Failed to reach registry at " @ registry_url @ ": " @ resp_result.unwrap_err());
+        return Err(`Failed to reach registry at {registry_url}: {resp_result.unwrap_err()}`);
     }
     let resp = resp_result.unwrap();
 
@@ -549,50 +500,61 @@ export func upload_archive(registry_url, encoded_pkg_name, version, token, archi
 
     let body_text = resp.body;
     if (body_text == null) { body_text = ""; }
-    return Err("Registry rejected upload (HTTP " @ resp.status_code @ "): " @ JSON.parse(body_text).unwrap().error);
+    let message = `Registry rejected upload (HTTP {resp.status_code})`;
+    let parsed_error = JSON.parse(body_text);
+    if (parsed_error.is_ok() && parsed_error.unwrap().error != null) {
+        message = message + ": " + parsed_error.unwrap().error;
+    }
+    return Err(message);
 }
 
-// Create the package row before the first version upload. Tolerates a 409
-// from a race with another publisher (already exists). Panics on any other
-// non-2xx so the caller doesn't silently barrel into an upload that the
-// server will reject for a different reason.
+// Create the package row before the first version upload.
 export func ensure_package_exists(registry_url, pkg_name, encoded_pkg_name, token) {
     let check_url = registry_url + "/api/packages/" + encoded_pkg_name;
-    let check_result = http.fetch(check_url).await;
+    let check_result = Security.fetch(check_url).await;
     if (check_result.is_err()) {
-        // treat transport failures as "unknown"
-        return;
+        panic(`Could not check package ownership: {check_result.unwrap_err()}`);
     }
     let check_resp = check_result.unwrap();
     if (check_resp.status_code == 200) {
         return;
     }
 
+    if (check_resp.status_code != 404) {
+        panic(`Could not check package (HTTP {check_resp.status_code})`);
+    }
     print("  Package does not exist yet! Creating ...");
-    let body = "{\"name\":\"" @ pkg_name @ "\",\"description\":\"\"}";
-    let create_result = http.fetch(registry_url + "/api/packages", {
+    let body = JSON.stringify({name: pkg_name, description: ""}).unwrap();
+    let create_result = Security.fetch(registry_url + "/api/packages", {
             method: "POST",
             headers: {
-                "Authorization": "Bearer " @ token,
+                "Authorization": "Bearer " + token,
                 "Content-Type": "application/json",
                 "Accept": "application/json"
             },
             body: body
         }).await;
     if (create_result.is_err()) {
-        panic("Failed to reach registry at " @ registry_url @ ": " @ create_result.unwrap_err());
+        panic(`Failed to reach registry at {registry_url}: {create_result.unwrap_err()}`);
     }
     let create_resp = create_result.unwrap();
     let sc = create_resp.status_code;
-    if (sc >= 200 && sc < 300) { return; }
-    // 409 = already exists (race with concurrent publisher) -> tolerate.
-    if (sc == 409) { return; }
+    if (sc >= 200 && sc < 300) {
+        return;
+    }
+    if (sc == 409) {
+        return;
+    }
     let body_text = create_resp.body;
-    if (body_text == null) { body_text = ""; }
-    panic("Failed to create package " @ pkg_name @ " (HTTP " @ sc @ "): " @ body_text);
+    if (body_text == null) {
+        body_text = "";
+    }
+    panic(`Failed to create package {pkg_name} (HTTP {sc}): {body_text}`);
 }
 
-func publish_warn(msg) { print("  warning: " + msg); }
+func publish_warn(msg) {
+    print("  warning: " + msg);
+}
 export func publish_one_manifest(manifest, project_dir, registry_url, token, version_overrides, dry_run, allow_dirty) {
     let pkg_name = manifest["name"];
     let encoded_pkg_name = url_encode_component(pkg_name);
@@ -600,7 +562,9 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
     let version = manifest["version"];
 
     let dry_prefix = "";
-    if (dry_run) { dry_prefix = "(dry-run) "; }
+    if (dry_run) {
+        dry_prefix = "(dry-run) ";
+    }
 
     print(dry_prefix + "Publishing " + pkg_name + "@" + version + " to " + registry_url + " ...");
 
@@ -613,8 +577,7 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
             publish_warn("project has uncommitted changes (continuing because --allow-dirty was given)");
         } else {
             let dirty_summary = summarize_dirty_files(project_dir, 5);
-            let msg = "Refusing to publish " + pkg_name + "@" + version +
-                ": project has uncommitted changes. Commit or pass --allow-dirty.";
+            let msg = `Refusing to publish {pkg_name}@{version}: project has uncommitted changes. Commit or pass --allow-dirty!`
             if (dirty_summary != "") {
                 msg = msg + "\n  Uncommitted files:\n" + dirty_summary;
             }
@@ -624,20 +587,17 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
 
     warn_recommended_fields(manifest, project_dir, publish_warn);
 
-    // Preflight: does the version already exist? If yes, no point archiving.
-    // We skip on dry runs so users can rehearse a re-publish locally.
+    // does the version already exist? If yes, no point archiving.
     if (!dry_run && remote_version_exists(registry_url, pkg_name, version)) {
-        panic("Version " + pkg_name + "@" + version + " already exists on " + registry_url);
+        panic(`Version {pkg_name}@{version} already exists on {registry_url}!`);
     }
 
-    let home = platform.getenv("HOME");
-    let tmp_dir = Path.join_path(home, ".nari/cache/npkg-publish/" + safe_pkg_name + "-" + version);
+    let tmp_dir = Path.join_path(Storage.nari_home_dir(), "cache/npkg-publish/" + safe_pkg_name + "-" + version + "-" + uuid.v4());
     let archive_path = Path.join_path(tmp_dir, "package.tar.gz");
 
-    if (fs.file_exists(tmp_dir).await) {
-        process.exec("rm -rf " + ShellUtils.shell_escape_publish(tmp_dir));
+    if (!fs.mkdir_all(tmp_dir)) {
+        panic("Could not create publish staging directory");
     }
-    fs.mkdir_all(tmp_dir);
 
     // Build the file list directly from the source tree, filtered by the ignore rules.
     let ignore_patterns = load_ignore_patterns(project_dir);
@@ -688,7 +648,7 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
         return;
     }
 
-    // Ensure the package row exists (tolerates 409 from concurrent create).
+    // ensure the package row exists (tolerates 409 from concurrent create).
     ensure_package_exists(registry_url, pkg_name, encoded_pkg_name, token);
 
     print("  Uploading version " + version + " ...");
@@ -696,8 +656,8 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
         registry_url, encoded_pkg_name, version, token, archive_path
     );
 
-    // Always clean the publish scratch directory, success or failure.
-    process.exec("rm -rf " + ShellUtils.shell_escape_publish(tmp_dir));
+    // always clean the publish scratch directory, success or failure.
+    FileUtils.remove_tree(tmp_dir);
 
     if (upload_result.is_err()) {
         print("\nUpload failed for " + pkg_name + "@" + version + ": " + upload_result.unwrap_err());
@@ -705,10 +665,7 @@ export func publish_one_manifest(manifest, project_dir, registry_url, token, ver
     }
     let response_text = upload_result.unwrap();
 
-    // Parse the registry response and fail loudly if it doesn't match the
-    // success shape. This catches HTML error pages, empty bodies, and
-    // jsonErr-shaped 4xx responses uniformly. (upload_archive only returns
-    // on 2xx, but the body shape itself can still be wrong.)
+    // parse the registry response
     let parsed = parse_upload_response(response_text);
     if (!parsed["ok"]) {
         panic("Upload rejected by registry for " + pkg_name + "@" + version + ": " + parsed["error_message"]);

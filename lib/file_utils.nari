@@ -1,9 +1,31 @@
-import { Path } from "std/path";
+import Path from "./path_utils.nari";
+import { uuid } from "std/uuid";
+
+export func remove_tree(path) {
+    if (path == null || path == "" || path == "." || path == "/" || path == ".." || (path.length() == 3 && path.substr(1) == ":/")) {
+        panic("Refusing unsafe deletion path");
+    }
+    // Delete the link itself, never its target (including broken links).
+    if (fs.is_symlink(path)) { fs.delete_file(path).await.unwrap(); return; }
+    if (!fs.exists(path).await) { return; }
+    if (fs.is_directory(path)) {
+        for (entry in fs.list_dir(path).await.unwrap()) { remove_tree(Path.join_path(path, entry)); }
+    }
+    fs.delete_file(path).await.unwrap();
+}
 
 export func write_text(path, content) {
     let parent = Path.dirname(path);
-    if (parent != "." && parent != "") {
-        fs.mkdir_all(parent);
+    if (parent != "." && parent != "" && !fs.mkdir_all(parent)) { panic("Could not create directory: " + parent); }
+    let temporary = path + ".tmp-" + uuid.v4();
+    let write_result = fs.write_file(temporary, content).await;
+    if (write_result.is_err()) {
+        if (fs.exists(temporary).await) { fs.delete_file(temporary).await; }
+        panic("Could not write " + path + ": " + write_result.unwrap_err());
     }
-    return fs.write_file(path, content).await.unwrap();
+    let moved = fs.rename(temporary, path);
+    if (moved.is_err()) {
+        fs.delete_file(temporary).await;
+        panic("Could not replace " + path + ": " + moved.unwrap_err());
+    }
 }

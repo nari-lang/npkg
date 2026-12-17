@@ -1,11 +1,17 @@
+import Security from "./security.nari";
 import Path from "./path_utils.nari";
 import ShellUtils from "./shell_utils.nari";
 
-export func npkg_home_dir() {
+export func nari_home_dir() {
+    let configured = platform.getenv("NARI_HOME");
+    if (configured != null && configured != "") { return Path.normalize_path(configured); }
     let home = platform.getenv("HOME");
-    if (home == null) { return null; }
-    return Path.join_path(home, ".nari/npkg");
+    if (home == null || home == "") { home = platform.getenv("USERPROFILE"); }
+    if (home == null || home == "") { panic("Set HOME, USERPROFILE or NARI_HOME"); }
+    return Path.join_path(home, ".nari");
 }
+
+export func npkg_home_dir() { return Path.join_path(nari_home_dir(), "npkg"); }
 
 export func npkg_credentials_path() {
     let dir = npkg_home_dir();
@@ -16,24 +22,21 @@ export func npkg_credentials_path() {
 // restrict a credentials file to owner-only on POSIX platforms
 export func secure_credentials_path(path) {
     if (platform.os == "windows") { return; }
-    let cmd = "chmod 600 " @ ShellUtils.shell_escape_publish(path) @ " 2>/dev/null";
+    let cmd = "chmod 600 " + ShellUtils.shell_escape_publish(path) + " 2>/dev/null";
     let code = process.exec(cmd);
     if (code != 0) {
-        // Don't abort -- the file is still usable, just permissive.
-        // Surface enough info for the user to fix it manually.
-        print("warning: failed to chmod 600 " @ path @ " (exit " @ code @ "); " @
-              "set restrictive permissions manually");
+        panic("Could not secure credentials file: " + path);
     }
 }
 
 // tighten ~/.nari/npkg to owner-only access
 export func secure_credentials_dir(dir) {
     if (platform.os == "windows") { return; }
-    let cmd = "chmod 700 " @ ShellUtils.shell_escape_publish(dir) @ " 2>/dev/null";
-    process.exec(cmd);
+    let cmd = "chmod 700 " + ShellUtils.shell_escape_publish(dir) + " 2>/dev/null";
+    if (process.exec(cmd) != 0) { panic("Could not secure credentials directory"); }
 }
 
-export func load_credentials() {
+export func load_credentials(registry_url) {
     let token = platform.getenv("NPKG_TOKEN");
     if (token != null && token != "") { return token; }
     let creds_path = npkg_credentials_path();
@@ -46,6 +49,13 @@ export func load_credentials() {
     if (text_result.is_err()) { return null; }
     let text = text_result.unwrap();
     let lines = text.split("\n");
+    let saved_registry = "https://npkg.org";
+    for (line in lines) {
+        if (line.starts_with("NPKG_REGISTRY=")) { saved_registry = line.substr(14).trim(); }
+    }
+    if (registry_url == null || Security.registry_base(saved_registry) != Security.registry_base(registry_url)) {
+        panic("Saved credentials belong to a different registry; run npkg login --registry for this registry");
+    }
     for (line in lines) {
         let trimmed = line.trim();
         if (trimmed.starts_with("NPKG_TOKEN=")) {
